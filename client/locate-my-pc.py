@@ -54,7 +54,7 @@ if not TOKEN or not CHAT_ID:
     sys.exit(1)
 
 TRIGGER_LABEL = {"boot": "LIGADO (boot)", "locate": "SOLICITADO (/locate)",
-                 "sample": "POSIÇÃO (periódica)"}
+                 "log": "LOG (keepalive)"}
 
 
 def sh(cmd, timeout=25):
@@ -385,7 +385,7 @@ def handle_command(cmd):
         run_as_user(f"sh -c ': LMP_ALARM_LOOP; (for i in $(seq 1 40); do paplay {snd} 2>/dev/null || pw-play {snd} 2>/dev/null || break; done) &'",
                     gui=False, timeout=8)
         tg_send("🔊 alarme tocando — mande <b>/stop</b> pra parar.")
-    elif cmd in ("stop", "stopalarm", "parar", "silence"):
+    elif cmd in ("stop", "stopalarm", "alarmstop", "alarm-stop", "alarm_stop", "parar", "silence"):
         run_as_user("sh -c 'pkill -f LMP_ALARM_LOOP; pkill -x paplay; pkill -x pw-play; true'", gui=False, timeout=8)
         tg_send("🔇 alarme parado.")
     elif cmd in ("message", "msg", "aviso"):
@@ -430,7 +430,7 @@ def poll_loop():
         # amostragem periódica de posição (sem foto) — dá o trajeto; bufferiza se offline
         if SAMPLE_INTERVAL and time.time() - last_sample >= SAMPLE_INTERVAL:
             try:
-                do_report("sample", with_photo=False)
+                do_report("log", with_photo=False)
             except Exception:
                 pass
             last_sample = time.time()

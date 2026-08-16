@@ -85,7 +85,7 @@ PAGE = """<!doctype html>
  th{position:sticky;top:0;background:#222;color:#eee}
  tr:hover{background:#8881;cursor:pointer}
  .tag{padding:1px 6px;border-radius:4px;font-size:11px;color:#fff}
- .boot{background:#c0392b}.locate{background:#2980b9}.sample{background:#27ae60}
+ .boot{background:#c0392b}.locate{background:#2980b9}.sample{background:#27ae60}.log{background:#27ae60}
  a{color:#3aa}
 </style></head><body>
 <header>
@@ -103,7 +103,7 @@ const map = L.map('map').setView([-15,-47], 4);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
 let layer = L.layerGroup().addTo(map);
 const fmt = s => s ? new Date(s).toLocaleString('pt-BR') : '?';
-const tagClass = t => t==='boot'?'boot':(t==='locate'?'locate':'sample');
+const tagClass = t => ({boot:'boot',locate:'locate',log:'log',sample:'sample'}[t] || 'log');
 
 async function load(){
   const lim = document.getElementById('limit').value || 1000;
