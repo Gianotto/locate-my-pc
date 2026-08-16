@@ -390,8 +390,8 @@ def handle_command(cmd):
         tg_send("🔇 alarme parado.")
     elif cmd in ("message", "msg", "aviso"):
         m = os.environ.get("ALERT_MESSAGE", "Este notebook foi perdido/furtado. Contato: gianotto@gmail.com")
-        # zenity = diálogo visível (background p/ não travar); notify-send como reforço
-        run_as_user(f"sh -c 'zenity --warning --title=AVISO --width=520 --text={shq(m)} >/dev/null 2>&1 &'", gui=True, timeout=8)
+        # zenity = diálogo visível; sem sh -c aninhado (as aspas do shq conflitavam) — só & no fim
+        run_as_user(f"zenity --warning --title=AVISO --width=520 --text={shq(m)} >/dev/null 2>&1 &", gui=True, timeout=8)
         run_as_user(f"notify-send -u critical -t 0 {shq('⚠️ AVISO')} {shq(m)}", gui=True, timeout=8)
         tg_send("💬 aviso exibido na tela.")
     elif cmd in ("screenshot", "screen", "tela"):
