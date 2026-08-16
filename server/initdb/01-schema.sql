@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     city         TEXT,
     region       TEXT,
     country      TEXT,
-    raw          JSONB
+    raw          JSONB,
+    photo        BYTEA
 );
 CREATE INDEX IF NOT EXISTS tracks_ts_idx ON tracks (ts DESC);
 CREATE INDEX IF NOT EXISTS tracks_recv_idx ON tracks (received_at DESC);

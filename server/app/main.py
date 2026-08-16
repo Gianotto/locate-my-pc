@@ -2,9 +2,10 @@
 import os
 import json
 import time
+import base64
 import threading
 from fastapi import FastAPI, Request, HTTPException, Header
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 import psycopg
 from psycopg.rows import dict_row
 
@@ -21,6 +22,20 @@ FIELDS = ["ts", "trigger", "hostname", "user", "battery", "public_ip", "isp",
 
 def db():
     return psycopg.connect(DB, row_factory=dict_row)
+
+
+def _ensure_schema():
+    """Migração idempotente: a coluna photo pode faltar em bancos antigos (initdb só roda em volume novo)."""
+    for _ in range(30):
+        try:
+            with db() as c, c.cursor() as cur:
+                cur.execute("ALTER TABLE tracks ADD COLUMN IF NOT EXISTS photo BYTEA")
+            return
+        except Exception:
+            time.sleep(2)  # espera o Postgres subir
+
+
+_ensure_schema()
 
 
 def _retention_loop():
@@ -57,13 +72,30 @@ async def ingest(request: Request, authorization: str = Header(default="")):
     if TOKEN and authorization != f"Bearer {TOKEN}":
         raise HTTPException(status_code=401, detail="unauthorized")
     rec = await request.json()
+    photo_b64 = rec.pop("photo_b64", None)  # tira do raw (não incha o JSONB)
     vals = {k: rec.get(k) for k in FIELDS}
     vals["raw"] = json.dumps(rec)
-    cols = ",".join(f'"{k}"' for k in FIELDS) + ",raw"
-    ph = ",".join(f"%({k})s" for k in FIELDS) + ",%(raw)s"
+    try:
+        vals["photo"] = base64.b64decode(photo_b64) if photo_b64 else None
+    except Exception:
+        vals["photo"] = None
+    cols = ",".join(f'"{k}"' for k in FIELDS) + ",raw,photo"
+    ph = ",".join(f"%({k})s" for k in FIELDS) + ",%(raw)s,%(photo)s"
     with db() as c, c.cursor() as cur:
         cur.execute(f"INSERT INTO tracks ({cols}) VALUES ({ph})", vals)
     return {"ok": True}
+
+
+@app.get("/api/photo/{track_id}")
+def photo(track_id: int, request: Request):
+    guard(request)
+    with db() as c, c.cursor() as cur:
+        cur.execute("SELECT photo FROM tracks WHERE id=%s", (track_id,))
+        row = cur.fetchone()
+    if not row or not row["photo"]:
+        raise HTTPException(status_code=404, detail="sem foto")
+    return Response(bytes(row["photo"]), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/points")
@@ -71,8 +103,8 @@ def points(request: Request, limit: int = 1000):
     guard(request)
     with db() as c, c.cursor() as cur:
         cur.execute(
-            'SELECT ts, trigger, lat, lon, accuracy, source, city, region, country, '
-            'public_ip, isp, wifi, battery, "user" FROM tracks '
+            'SELECT id, ts, trigger, lat, lon, accuracy, source, city, region, country, '
+            'public_ip, isp, wifi, battery, "user", (photo IS NOT NULL) AS has_photo FROM tracks '
             'WHERE lat IS NOT NULL ORDER BY ts DESC LIMIT %s', (limit,))
         rows = cur.fetchall()
     for r in rows:
@@ -115,7 +147,7 @@ PAGE = """<!doctype html>
 </header>
 <div id="map"></div>
 <div class="wrap"><table id="tbl"><thead><tr>
- <th>quando</th><th>evento</th><th>local</th><th>±m</th><th>fonte</th><th>IP público</th><th>ISP</th><th>WiFi</th><th>🔋</th><th>usuário</th><th>mapa</th>
+ <th>quando</th><th>evento</th><th>foto</th><th>local</th><th>±m</th><th>fonte</th><th>IP público</th><th>ISP</th><th>WiFi</th><th>🔋</th><th>usuário</th><th>mapa</th>
 </tr></thead><tbody></tbody></table></div>
 <script>
 const map = L.map('map').setView([-15,-47], 4);
@@ -137,15 +169,17 @@ async function load(){
     const acc = r.accuracy||0;
     const color = r.trigger==='boot'?'#c0392b':(r.trigger==='locate'?'#2980b9':'#27ae60');
     if(acc>0) L.circle(ll,{radius:acc,color,weight:1,fillOpacity:.08}).addTo(layer);
+    const thumb = r.has_photo ? `<br><a href="/api/photo/${r.id}" target="_blank"><img src="/api/photo/${r.id}" style="max-width:220px;margin-top:6px;border-radius:4px"></a>` : '';
     L.circleMarker(ll,{radius:5,color,fillColor:color,fillOpacity:.9}).addTo(layer)
-      .bindPopup(`<b>${r.trigger}</b><br>${fmt(r.ts)}<br>${r.city||'?'}/${r.region||'?'}<br>±${acc}m (${r.source})<br>${r.public_ip||''} ${r.isp||''}`);
+      .bindPopup(`<b>${r.trigger}</b><br>${fmt(r.ts)}<br>${r.city||'?'}/${r.region||'?'}<br>±${acc}m (${r.source})<br>${r.public_ip||''} ${r.isp||''}${thumb}`);
   });
   if(pts.length){ L.polyline(pts,{color:'#888',weight:2,opacity:.6,dashArray:'4'}).addTo(layer);
                   map.fitBounds(pts,{padding:[30,30]}); }
   document.getElementById('summary').textContent = rows.length+' pontos · último: '+(rows[0]?fmt(rows[0].ts):'—');
   rows.forEach(r=>{
     const tr=document.createElement('tr');
-    tr.innerHTML=`<td>${fmt(r.ts)}</td><td><span class="tag ${tagClass(r.trigger)}">${r.trigger}</span></td>
+    const th = r.has_photo?`<a href="/api/photo/${r.id}" target="_blank"><img src="/api/photo/${r.id}" style="height:34px;border-radius:3px;vertical-align:middle"></a>`:'';
+    tr.innerHTML=`<td>${fmt(r.ts)}</td><td><span class="tag ${tagClass(r.trigger)}">${r.trigger}</span></td><td>${th}</td>
       <td>${r.city||'?'}/${r.region||'?'}, ${r.country||'?'}</td><td>${r.accuracy||''}</td><td>${r.source||''}</td>
       <td>${r.public_ip||''}</td><td>${r.isp||''}</td><td>${r.wifi||''}</td><td>${r.battery||''}</td><td>${r.user||''}</td>
       <td><a href="https://maps.google.com/?q=${r.lat},${r.lon}" target="_blank">📍</a></td>`;

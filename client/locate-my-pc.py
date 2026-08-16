@@ -27,6 +27,7 @@ import os
 import sys
 import json
 import time
+import base64
 import shutil
 import socket
 import tempfile
@@ -231,7 +232,7 @@ def tg_send_photo(path, caption):
     return '"ok":true' in out
 
 
-def post_to_server(rec):
+def post_to_server(rec, photo=None):
     """POSTa o registro pro servidor (Postgres). Devolve True se ok. No-op se não configurado."""
     if not SERVER_INGEST_URL:
         return False
@@ -241,8 +242,14 @@ def post_to_server(rec):
         if SERVER_INGEST_TOKEN:
             headers["Authorization"] = f"Bearer {SERVER_INGEST_TOKEN}"
         payload = {k: v for k, v in rec.items() if not k.startswith("_")}  # tira flags internas
+        if photo and os.path.exists(photo):  # foto da webcam vira base64 -> histórico
+            try:
+                with open(photo, "rb") as f:
+                    payload["photo_b64"] = base64.b64encode(f.read()).decode()
+            except Exception:
+                pass
         req = urllib.request.Request(SERVER_INGEST_URL, data=json.dumps(payload).encode(), headers=headers)
-        urllib.request.urlopen(req, timeout=15).read()
+        urllib.request.urlopen(req, timeout=30).read()
         return True
     except Exception:
         return False
@@ -292,7 +299,7 @@ def flush_queue():
         photo = os.path.join(d, "photo.jpg")
         photo = photo if os.path.exists(photo) else None
         # servidor primeiro (se ainda não recebeu), depois Telegram
-        if not rec.get("_server_done") and post_to_server(rec):
+        if not rec.get("_server_done") and post_to_server(rec, photo):
             rec["_server_done"] = True
             try:
                 json.dump(rec, open(rp, "w"))
@@ -307,7 +314,7 @@ def flush_queue():
 def do_report(trigger, with_photo=True):
     rec = collect(trigger)
     photo = take_photo() if with_photo else None
-    server_ok = post_to_server(rec)          # servidor SEMPRE (independe do Telegram)
+    server_ok = post_to_server(rec, photo)   # servidor SEMPRE (independe do Telegram)
     if send_telegram(rec, photo):
         if photo and os.path.exists(photo):
             try:
