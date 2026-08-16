@@ -236,7 +236,8 @@ def post_to_server(rec):
     if not SERVER_INGEST_URL:
         return
     try:
-        headers = {"Content-Type": "application/json"}
+        # UA custom: o Cloudflare bloqueia o "Python-urllib" padrão (403 Bot Fight)
+        headers = {"Content-Type": "application/json", "User-Agent": "LocateMyPC/1.0"}
         if SERVER_INGEST_TOKEN:
             headers["Authorization"] = f"Bearer {SERVER_INGEST_TOKEN}"
         req = urllib.request.Request(SERVER_INGEST_URL, data=json.dumps(rec).encode(), headers=headers)
