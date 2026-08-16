@@ -26,6 +26,8 @@ services:
       INGEST_TOKEN: ${INGEST_TOKEN}
       # Defense-in-depth: se setado, a página exige o header do Cloudflare Access
       ALLOWED_EMAIL: ${ALLOWED_EMAIL:-}
+      # retenção: apaga registros > N dias (privacidade). 0 = nunca.
+      RETENTION_DAYS: ${RETENTION_DAYS:-30}
     depends_on:
       db:
         condition: service_healthy

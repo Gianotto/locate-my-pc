@@ -1,6 +1,8 @@
 """Locate My PC — ingest dos reports do tracker + página de histórico (mapa)."""
 import os
 import json
+import time
+import threading
 from fastapi import FastAPI, Request, HTTPException, Header
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 import psycopg
@@ -9,6 +11,7 @@ from psycopg.rows import dict_row
 DB = os.environ["DATABASE_URL"]
 TOKEN = os.environ.get("INGEST_TOKEN", "").strip()
 ALLOWED_EMAIL = os.environ.get("ALLOWED_EMAIL", "").strip().lower()
+RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", "30"))  # 0 = nunca apaga
 
 app = FastAPI(title="Locate My PC")
 
@@ -18,6 +21,22 @@ FIELDS = ["ts", "trigger", "hostname", "user", "battery", "public_ip", "isp",
 
 def db():
     return psycopg.connect(DB, row_factory=dict_row)
+
+
+def _retention_loop():
+    """Apaga registros mais velhos que RETENTION_DAYS, 1x/dia (privacidade)."""
+    while True:
+        try:
+            with db() as c, c.cursor() as cur:
+                cur.execute("DELETE FROM tracks WHERE ts < now() - make_interval(days => %s)",
+                            (RETENTION_DAYS,))
+        except Exception:
+            pass
+        time.sleep(24 * 3600)
+
+
+if RETENTION_DAYS > 0:
+    threading.Thread(target=_retention_loop, daemon=True).start()
 
 
 def guard(request: Request):
