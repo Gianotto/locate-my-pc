@@ -381,30 +381,31 @@ def handle_command(cmd):
         snd = "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
         if not os.path.exists(snd):
             snd = "/usr/share/sounds/freedesktop/stereo/bell.oga"
-        run_as_user(f"sh -c 'for i in 1 2 3 4 5; do paplay {snd} 2>/dev/null || pw-play {snd} 2>/dev/null; done'",
-                    gui=False, timeout=45)
-        tg_send("🔊 alarme tocado (se houver áudio na sessão).")
+        # loop em background (não trava) com marcador p/ o /stop achar e matar
+        run_as_user(f"sh -c ': LMP_ALARM_LOOP; (for i in $(seq 1 40); do paplay {snd} 2>/dev/null || pw-play {snd} 2>/dev/null || break; done) &'",
+                    gui=False, timeout=8)
+        tg_send("🔊 alarme tocando — mande <b>/stop</b> pra parar.")
+    elif cmd in ("stop", "stopalarm", "parar", "silence"):
+        run_as_user("sh -c 'pkill -f LMP_ALARM_LOOP; pkill -x paplay; pkill -x pw-play; true'", gui=False, timeout=8)
+        tg_send("🔇 alarme parado.")
     elif cmd in ("message", "msg", "aviso"):
-        m = "Este notebook foi perdido/furtado. Contato: gianotto@gmail.com"
-        run_as_user(f"notify-send -u critical -t 0 {shq('⚠️ AVISO')} {shq(m)}", gui=True, timeout=10)
-        run_as_user(f"sh -c {shq(f'command -v zenity >/dev/null && zenity --warning --title=AVISO --text={shq(m)} >/dev/null 2>&1 &')}",
-                    gui=True, timeout=8)
-        tg_send("💬 aviso exibido na tela (se houver sessão).")
+        m = os.environ.get("ALERT_MESSAGE", "Este notebook foi perdido/furtado. Contato: gianotto@gmail.com")
+        # zenity = diálogo visível (background p/ não travar); notify-send como reforço
+        run_as_user(f"sh -c 'zenity --warning --title=AVISO --width=520 --text={shq(m)} >/dev/null 2>&1 &'", gui=True, timeout=8)
+        run_as_user(f"notify-send -u critical -t 0 {shq('⚠️ AVISO')} {shq(m)}", gui=True, timeout=8)
+        tg_send("💬 aviso exibido na tela.")
     elif cmd in ("screenshot", "screen", "tela"):
         if not gui_target():
             tg_send("🖼️ sem sessão gráfica ativa.")
             return
         out = f"/tmp/lmp-screen-{int(time.time())}.png"
-        run_as_user(f"sh -c 'gnome-screenshot -f {out} 2>/dev/null || grim {out} 2>/dev/null || scrot {out} 2>/dev/null'",
-                    gui=True, timeout=25)
+        # grim (wlroots) / scrot (X11) — no GNOME/Wayland a captura é BLOQUEADA por segurança
+        run_as_user(f"sh -c 'grim {out} 2>/dev/null || scrot {out} 2>/dev/null'", gui=True, timeout=20)
         if os.path.exists(out) and os.path.getsize(out) > 1000:
             tg_send_photo(out, f"🖼️ tela — {datetime.now():%d/%m %H:%M:%S}")
-        else:
-            tg_send("🖼️ falhou (instale gnome-screenshot/grim no note).")
-        try:
             os.remove(out)
-        except OSError:
-            pass
+        else:
+            tg_send("🖼️ captura de tela <b>bloqueada no GNOME/Wayland</b> (restrição de segurança do compositor). Use <b>/photo</b> (webcam) pra ver quem está no note.")
     elif cmd == "status":
         up = sh("uptime -p")
         q = len(os.listdir(QUEUE_DIR)) if os.path.isdir(QUEUE_DIR) else 0
@@ -414,9 +415,9 @@ def handle_command(cmd):
                 + (f"\n🔌 servidor: {'on' if SERVER_INGEST_URL else 'off'}"))
     elif cmd in ("help", "start", "ajuda"):
         tg_send("<b>📍 Rastreio:</b>\n/locate — relatório + foto\n/photo — foto webcam\n"
-                "/screenshot — captura a tela\n/ip (ou /net) — rede + localização\n/status — status\n"
-                "\n<b>🚨 Recuperação:</b>\n/lock — bloqueia a tela\n/alarm — toca alarme\n"
-                "/message — mostra aviso na tela\n\n/help — esta ajuda")
+                "/ip (ou /net) — rede + localização\n/status — status\n"
+                "\n<b>🚨 Recuperação:</b>\n/lock — bloqueia a tela\n/alarm — toca alarme (/stop pra parar)\n"
+                "/message — mostra aviso na tela\n/screenshot — captura a tela (X11/wlroots)\n\n/help — esta ajuda")
 
 
 def poll_loop():
