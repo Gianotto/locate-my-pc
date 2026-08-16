@@ -1,0 +1,4 @@
+# nunca versionar segredos reais
+tracker.env
+*.env
+!tracker.env.example

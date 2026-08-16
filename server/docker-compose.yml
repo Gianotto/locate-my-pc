@@ -1,0 +1,41 @@
+name: locate-my-pc
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: locate
+      POSTGRES_USER: locate
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - locate-db:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    networks: [locate]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U locate -d locate"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://locate:${DB_PASSWORD}@db:5432/locate
+      INGEST_TOKEN: ${INGEST_TOKEN}
+      # Defense-in-depth: se setado, a página exige o header do Cloudflare Access
+      ALLOWED_EMAIL: ${ALLOWED_EMAIL:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      # só localhost — o cloudflared alcança por aqui
+      - "127.0.0.1:8090:8000"
+    networks: [locate]
+
+networks:
+  locate:
+
+volumes:
+  locate-db:

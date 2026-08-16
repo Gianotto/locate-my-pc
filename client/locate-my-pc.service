@@ -1,0 +1,21 @@
+[Unit]
+Description=Locate My PC (anti-furto / find-my via Telegram)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# token e chat_id ficam aqui (root, chmod 600) — NUNCA no git
+EnvironmentFile=/etc/locate-my-pc/tracker.env
+ExecStart=/usr/bin/python3 /opt/locate-my-pc/locate-my-pc.py
+Restart=always
+RestartSec=15
+Nice=10
+# acesso à webcam
+SupplementaryGroups=video
+# cria /var/lib/locate-my-pc (fila offline)
+StateDirectory=locate-my-pc
+
+[Install]
+WantedBy=multi-user.target
