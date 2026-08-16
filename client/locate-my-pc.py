@@ -232,31 +232,29 @@ def tg_send_photo(path, caption):
 
 
 def post_to_server(rec):
-    """Envia o registro pro servidor (futuro: n8n -> Postgres). No-op se não configurado."""
+    """POSTa o registro pro servidor (Postgres). Devolve True se ok. No-op se não configurado."""
     if not SERVER_INGEST_URL:
-        return
+        return False
     try:
         # UA custom: o Cloudflare bloqueia o "Python-urllib" padrão (403 Bot Fight)
         headers = {"Content-Type": "application/json", "User-Agent": "LocateMyPC/1.0"}
         if SERVER_INGEST_TOKEN:
             headers["Authorization"] = f"Bearer {SERVER_INGEST_TOKEN}"
-        req = urllib.request.Request(SERVER_INGEST_URL, data=json.dumps(rec).encode(), headers=headers)
+        payload = {k: v for k, v in rec.items() if not k.startswith("_")}  # tira flags internas
+        req = urllib.request.Request(SERVER_INGEST_URL, data=json.dumps(payload).encode(), headers=headers)
         urllib.request.urlopen(req, timeout=15).read()
+        return True
     except Exception:
-        pass
+        return False
 
 
 # ---------------- envio + fila ----------------
-def send_report(rec, photo, delayed=False):
-    """Entrega no Telegram (foto ou texto). Se ok, também POSTa pro servidor. Devolve bool."""
+def send_telegram(rec, photo, delayed=False):
+    """Entrega no Telegram (foto ou texto). Devolve bool. (Servidor é tratado à parte.)"""
     text = render_telegram(rec, delayed=delayed)
     if photo and os.path.exists(photo):
-        ok = tg_send_photo(photo, text)
-    else:
-        ok = tg_send(text)
-    if ok:
-        post_to_server(rec)  # online confirmado; best-effort
-    return ok
+        return tg_send_photo(photo, text)
+    return tg_send(text)
 
 
 def enqueue(rec, photo):
@@ -293,7 +291,14 @@ def flush_queue():
             continue
         photo = os.path.join(d, "photo.jpg")
         photo = photo if os.path.exists(photo) else None
-        if send_report(rec, photo, delayed=True):
+        # servidor primeiro (se ainda não recebeu), depois Telegram
+        if not rec.get("_server_done") and post_to_server(rec):
+            rec["_server_done"] = True
+            try:
+                json.dump(rec, open(rp, "w"))
+            except Exception:
+                pass
+        if send_telegram(rec, photo, delayed=True):
             shutil.rmtree(d, ignore_errors=True)
         else:
             break  # ainda offline — tenta no próximo ciclo
@@ -302,14 +307,43 @@ def flush_queue():
 def do_report(trigger, with_photo=True):
     rec = collect(trigger)
     photo = take_photo() if with_photo else None
-    if send_report(rec, photo):
+    server_ok = post_to_server(rec)          # servidor SEMPRE (independe do Telegram)
+    if send_telegram(rec, photo):
         if photo and os.path.exists(photo):
             try:
                 os.remove(photo)
             except OSError:
                 pass
     else:
-        enqueue(rec, photo)  # sem rede -> guarda p/ enviar depois
+        rec["_server_done"] = server_ok      # se servidor já pegou, flush não re-posta
+        enqueue(rec, photo)                  # sem Telegram -> guarda p/ reenviar
+
+
+# ---------------- ações na sessão do usuário (root -> sessão gráfica) ----------------
+def gui_target():
+    """(user, uid, runtime_dir, wayland_display) da sessão gráfica ativa, ou None."""
+    for sid in sh("loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'").split():
+        typ = sh(f"loginctl show-session {sid} -p Type --value 2>/dev/null")
+        act = sh(f"loginctl show-session {sid} -p Active --value 2>/dev/null")
+        if typ in ("wayland", "x11") and act == "yes":
+            uid = sh(f"loginctl show-session {sid} -p User --value 2>/dev/null")
+            user = sh(f"loginctl show-session {sid} -p Name --value 2>/dev/null")
+            rt = f"/run/user/{uid}"
+            wl = sh(f"ls {rt} 2>/dev/null | grep -m1 '^wayland-[0-9]'") or "wayland-0"
+            return user, uid, rt, wl
+    return None
+
+
+def run_as_user(cmd, gui=False, timeout=25):
+    """Roda um comando na sessão do usuário logado (áudio/tela precisam disso). None se não há sessão."""
+    t = gui_target()
+    if not t:
+        return None
+    user, uid, rt, wl = t
+    env = f"XDG_RUNTIME_DIR={rt} DBUS_SESSION_BUS_ADDRESS=unix:path={rt}/bus"
+    if gui:
+        env += f" WAYLAND_DISPLAY={wl} DISPLAY=:0"
+    return sh(f"sudo -u {user} env {env} {cmd}", timeout=timeout)
 
 
 # ---------------- comandos ----------------
@@ -336,6 +370,41 @@ def handle_command(cmd):
         if lat and lon:
             parts.append(f"   https://maps.google.com/?q={lat},{lon}")
         tg_send("\n".join(parts))
+    elif cmd in ("lock", "trancar"):
+        r = sh("loginctl lock-sessions 2>&1")
+        tg_send("🔒 tela bloqueada." if not r else f"🔒 comando enviado ({r[:80]})")
+    elif cmd in ("alarm", "alarme"):
+        if not gui_target():
+            tg_send("🔊 sem sessão gráfica ativa p/ tocar som.")
+            return
+        run_as_user("pactl set-sink-volume @DEFAULT_SINK@ 100%", gui=False, timeout=8)
+        snd = "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
+        if not os.path.exists(snd):
+            snd = "/usr/share/sounds/freedesktop/stereo/bell.oga"
+        run_as_user(f"sh -c 'for i in 1 2 3 4 5; do paplay {snd} 2>/dev/null || pw-play {snd} 2>/dev/null; done'",
+                    gui=False, timeout=45)
+        tg_send("🔊 alarme tocado (se houver áudio na sessão).")
+    elif cmd in ("message", "msg", "aviso"):
+        m = "Este notebook foi perdido/furtado. Contato: gianotto@gmail.com"
+        run_as_user(f"notify-send -u critical -t 0 {shq('⚠️ AVISO')} {shq(m)}", gui=True, timeout=10)
+        run_as_user(f"sh -c {shq(f'command -v zenity >/dev/null && zenity --warning --title=AVISO --text={shq(m)} >/dev/null 2>&1 &')}",
+                    gui=True, timeout=8)
+        tg_send("💬 aviso exibido na tela (se houver sessão).")
+    elif cmd in ("screenshot", "screen", "tela"):
+        if not gui_target():
+            tg_send("🖼️ sem sessão gráfica ativa.")
+            return
+        out = f"/tmp/lmp-screen-{int(time.time())}.png"
+        run_as_user(f"sh -c 'gnome-screenshot -f {out} 2>/dev/null || grim {out} 2>/dev/null || scrot {out} 2>/dev/null'",
+                    gui=True, timeout=25)
+        if os.path.exists(out) and os.path.getsize(out) > 1000:
+            tg_send_photo(out, f"🖼️ tela — {datetime.now():%d/%m %H:%M:%S}")
+        else:
+            tg_send("🖼️ falhou (instale gnome-screenshot/grim no note).")
+        try:
+            os.remove(out)
+        except OSError:
+            pass
     elif cmd == "status":
         up = sh("uptime -p")
         q = len(os.listdir(QUEUE_DIR)) if os.path.isdir(QUEUE_DIR) else 0
@@ -344,8 +413,10 @@ def handle_command(cmd):
                 f"📥 fila offline: {q}\n🛰️ amostragem: {smin}min" + (" (off)" if not smin else "")
                 + (f"\n🔌 servidor: {'on' if SERVER_INGEST_URL else 'off'}"))
     elif cmd in ("help", "start", "ajuda"):
-        tg_send("<b>Comandos:</b>\n/locate — relatório completo + foto\n/photo — foto webcam\n"
-                "/ip (ou /net) — IP público/local + WiFi + localização\n/status — status\n/help — esta ajuda")
+        tg_send("<b>📍 Rastreio:</b>\n/locate — relatório + foto\n/photo — foto webcam\n"
+                "/screenshot — captura a tela\n/ip (ou /net) — rede + localização\n/status — status\n"
+                "\n<b>🚨 Recuperação:</b>\n/lock — bloqueia a tela\n/alarm — toca alarme\n"
+                "/message — mostra aviso na tela\n\n/help — esta ajuda")
 
 
 def poll_loop():

@@ -30,7 +30,12 @@ Serviço para o **próprio** notebook GIANOTE que, ao ligar, envia um relatório
 | `/locate` `/find` | relatório completo + foto |
 | `/photo` | só a foto da webcam |
 | `/ip` `/net` | IP público/local + WiFi + localização |
-| `/status` | uptime, usuário, bateria |
+| `/screenshot` | captura a tela (Wayland/X) |
+| `/ip` `/net` | IP público/local + WiFi + localização |
+| `/status` | uptime, usuário, bateria, fila |
+| `/lock` | 🚨 bloqueia a tela |
+| `/alarm` | 🚨 toca alarme alto |
+| `/message` | 🚨 mostra aviso em tela |
 | `/help` | lista de comandos |
 
 ---
