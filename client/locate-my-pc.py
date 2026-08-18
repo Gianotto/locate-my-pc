@@ -305,6 +305,13 @@ def flush_queue():
                 json.dump(rec, open(rp, "w"))
             except Exception:
                 pass
+        # LOG (keepalive) não vai pro Telegram: sai da fila assim que o servidor confirmar
+        if rec.get("trigger") == "log":
+            if rec.get("_server_done"):
+                shutil.rmtree(d, ignore_errors=True)
+            else:
+                break  # servidor ainda offline — tenta no próximo ciclo
+            continue
         if send_telegram(rec, photo, delayed=True):
             shutil.rmtree(d, ignore_errors=True)
         else:
@@ -315,6 +322,16 @@ def do_report(trigger, with_photo=True):
     rec = collect(trigger)
     photo = take_photo() if with_photo else None
     server_ok = post_to_server(rec, photo)   # servidor SEMPRE (independe do Telegram)
+    if trigger == "log":                     # LOG (keepalive): só trilha no servidor, NÃO notifica no Telegram
+        if not server_ok:                    # offline -> guarda só p/ o servidor pegar depois
+            rec["_server_done"] = False
+            enqueue(rec, photo)
+        elif photo and os.path.exists(photo):
+            try:
+                os.remove(photo)
+            except OSError:
+                pass
+        return
     if send_telegram(rec, photo):
         if photo and os.path.exists(photo):
             try:
