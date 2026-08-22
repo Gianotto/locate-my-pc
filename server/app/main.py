@@ -99,13 +99,20 @@ def photo(track_id: int, request: Request):
 
 
 @app.get("/api/points")
-def points(request: Request, limit: int = 1000):
+def points(request: Request, limit: int = 20, trigger: str = ""):
     guard(request)
+    where = "lat IS NOT NULL"
+    params = []
+    trg = (trigger or "").strip().lower()
+    if trg in ("boot", "locate", "log"):     # whitelist -> nada de SQL do usuário no WHERE
+        where += " AND trigger = %s"
+        params.append(trg)
+    params.append(limit)
     with db() as c, c.cursor() as cur:
         cur.execute(
             'SELECT id, ts, trigger, lat, lon, accuracy, source, city, region, country, '
             'public_ip, isp, wifi, battery, "user", (photo IS NOT NULL) AS has_photo FROM tracks '
-            'WHERE lat IS NOT NULL ORDER BY ts DESC LIMIT %s', (limit,))
+            f'WHERE {where} ORDER BY ts DESC LIMIT %s', params)
         rows = cur.fetchall()
     for r in rows:
         r["ts"] = r["ts"].isoformat() if r["ts"] else None
@@ -126,11 +133,13 @@ PAGE = """<!doctype html>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
  :root{color-scheme:light dark}
- *{box-sizing:border-box} body{margin:0;font:14px/1.4 system-ui,sans-serif}
- header{padding:10px 16px;background:#111;color:#eee;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+ html,body{height:100%}
+ *{box-sizing:border-box} body{margin:0;font:14px/1.4 system-ui,sans-serif;display:flex;flex-direction:column}
+ header{flex:0 0 auto;padding:10px 16px;background:#111;color:#eee;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
  header b{font-size:16px} .muted{color:#9aa}
- #map{height:55vh;width:100%}
- .wrap{padding:8px 12px;overflow:auto}
+ header select,header input{background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:2px 4px}
+ #map{flex:0 0 55vh;width:100%}
+ .wrap{flex:1 1 auto;min-height:0;padding:8px 12px;overflow:auto}
  table{border-collapse:collapse;width:100%;font-size:12px}
  th,td{padding:5px 8px;border-bottom:1px solid #8883;text-align:left;white-space:nowrap}
  th{position:sticky;top:0;background:#222;color:#eee}
@@ -142,8 +151,15 @@ PAGE = """<!doctype html>
 <header>
  <b>🖥️ Locate My PC</b>
  <span class="muted" id="summary">carregando…</span>
- <span style="margin-left:auto"><label>limite <input id="limit" type="number" value="1000" style="width:70px"></label>
- <button onclick="load()">recarregar</button></span>
+ <span style="margin-left:auto">
+  <label>evento <select id="trigger" onchange="load()">
+   <option value="">todos</option>
+   <option value="boot">BOOT</option>
+   <option value="locate">/locate</option>
+   <option value="log">LOG</option>
+  </select></label>
+  <label>limite <input id="limit" type="number" value="20" style="width:70px" onchange="load()"></label>
+  <button onclick="load()">recarregar</button></span>
 </header>
 <div id="map"></div>
 <div class="wrap"><table id="tbl"><thead><tr>
@@ -157,8 +173,10 @@ const fmt = s => s ? new Date(s).toLocaleString('pt-BR') : '?';
 const tagClass = t => ({boot:'boot',locate:'locate',log:'log',sample:'sample'}[t] || 'log');
 
 async function load(){
-  const lim = document.getElementById('limit').value || 1000;
-  const rows = await (await fetch('/api/points?limit='+lim)).json();
+  const lim = document.getElementById('limit').value || 20;
+  const trg = document.getElementById('trigger').value;
+  const url = '/api/points?limit='+lim+(trg?'&trigger='+encodeURIComponent(trg):'');
+  const rows = await (await fetch(url)).json();
   layer.clearLayers();
   const tb = document.querySelector('#tbl tbody'); tb.innerHTML='';
   const pts = [];
